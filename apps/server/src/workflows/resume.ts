@@ -87,7 +87,7 @@ async function refetchIssue(
   owner: string,
   repo: string,
   issueNumber: number,
-): Promise<{ title: string; body: string; labels: string[] }> {
+): Promise<{ title: string; body: string; labels: string[]; state?: string }> {
   const fallback = {
     title: `Issue #${issueNumber}`,
     body: "",
@@ -102,6 +102,8 @@ async function refetchIssue(
       labels: ((issue.labels || []) as Array<string | { name?: string }>).map((l) =>
         typeof l === "string" ? l : l.name ?? "",
       ).filter(Boolean),
+      // GitHub's issues API covers PRs too: a merged or closed PR reads "closed".
+      ...(typeof issue.state === "string" ? { state: issue.state } : {}),
     };
   } catch (err) {
     log.warn("Could not refetch issue", { repo: `${owner}/${repo}`, issueNumber, err });
@@ -336,9 +338,19 @@ export async function resumeSimpleRun(run: WorkflowRun, opts: ResumeOptions): Pr
     return;
   }
 
-  const issue = issueNumber && owner && repo
+  const issue: { title: string; body: string; labels: string[]; state?: string } = issueNumber && owner && repo
     ? await refetchIssue(opts.github, owner, repo, issueNumber)
     : { title: "", body: "", labels: [] as string[] };
+
+  // The PR or issue may have closed (or merged) while the harness was down. Acting
+  // on it now pushes to a dead branch, or recreates one GitHub already deleted.
+  // An unreadable state (no client, API error) resumes as before.
+  if (issue.state === "closed") {
+    const msg = `harness restarted; #${issueNumber} was closed while the run was interrupted, so it was not resumed`;
+    log.warn("Cancelling resume — target is closed", { workflowName: run.workflowName, runId: run.id, issueNumber });
+    await opts.db.runs.finishRun(run.id, "cancelled", { error: msg });
+    return;
+  }
 
   // What this run has been executing under all along — its own effective models,
   // variants, gates and repo asset layer, not whatever the operator/repo config
