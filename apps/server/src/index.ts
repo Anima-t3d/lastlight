@@ -119,6 +119,7 @@ import {
 } from "./notify/index.js";
 import type { EventEnvelope } from "./connectors/types.js";
 import { logger } from "./logging/logger.js";
+import { createStorageGuard } from "./state/storage-guard.js";
 import { logPhaseEnd, logPhaseStart } from "./logging/phase-log.js";
 
 /**
@@ -233,6 +234,9 @@ async function main() {
     mkdirSync(resolve(config.stateDir, sub), { recursive: true });
   }
   configLog.info("State dirs", { stateDir: config.stateDir, sessionsDir: config.sessionsDir });
+  // Crons, event dispatch and /health ask this before starting work: a state
+  // directory that cannot be written (full or read-only disk) pauses new work.
+  const storage = createStorageGuard({ dir: config.stateDir, log: logger("storage") });
   configLog.info("Sandbox backend", { backend: config.sandbox });
 
   // Regenerate egress firewall configs (nginx ssl_preread + coredns) from
@@ -1455,7 +1459,12 @@ async function main() {
   // (chat-only / PAT modes). The root /health is what the CLI hits
   // (src/cli/cli.ts, cli-server.ts).
   const app = new Hono();
-  app.get("/health", (c) => c.json({ status: "ok" }));
+  app.get("/health", async (c) => {
+    const state = await storage.check();
+    return state.writable
+      ? c.json({ status: "ok" })
+      : c.json({ status: "degraded", reason: `state storage is not writable: ${state.reason}`, since: state.since }, 503);
+  });
   mountSkillBundle(app, skillBundleRegistry);
   mountAgentContext(app, agentContextRegistry);
   mountArtifactUpload(app, artifactStore);
@@ -1730,7 +1739,7 @@ async function main() {
     discoverers: CRON_DISCOVERERS,
     dispatch: dispatchWorkflow,
   });
-  const cron = new CronScheduler(db, cronRunner);
+  const cron = new CronScheduler(db, cronRunner, storage);
 
   // Options for the ledger-driven resume machinery (`resumeSimpleRun`). Shared
   // by the boot-time orphan sweep (`resumeOrphanedWorkflows`, below) AND the
@@ -2030,6 +2039,7 @@ async function main() {
   const dispatchDeps: DispatchDeps = {
     db,
     github,
+    storage,
     dispatchWorkflow,
     sessionManager,
     // One in-process chat turn. handleChatMessage manages session resume via
