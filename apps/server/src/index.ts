@@ -1463,7 +1463,8 @@ async function main() {
     const state = await storage.check();
     return state.writable
       ? c.json({ status: "ok" })
-      : c.json({ status: "degraded", reason: `state storage is not writable: ${state.reason}`, since: state.since }, 503);
+      : // Unauthenticated route: the reason (an fs error with paths) stays in the server log.
+        c.json({ status: "degraded", since: state.since }, 503);
   });
   mountSkillBundle(app, skillBundleRegistry);
   mountAgentContext(app, agentContextRegistry);
