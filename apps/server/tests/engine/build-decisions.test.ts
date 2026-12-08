@@ -729,6 +729,24 @@ describe("classifyBuildFailure", () => {
       }),
       "gate-blocked-after-change",
     ],
+    [
+      "a dropped model stream in the guardrails setup is provider-error",
+      facts({
+        error: "upstream stream interrupted before completion",
+        phases: [row("guardrails", { success: false, stopReason: "error_agent", error: "upstream stream interrupted before completion" })],
+      }),
+      "provider-error",
+    ],
+    [
+      "a provider 5xx on the architect is provider-error",
+      facts({ phases: [row("architect", { success: false, stopReason: "error_agent", error: "502 bad gateway" })] }),
+      "provider-error",
+    ],
+    [
+      "an aborted architect is not provider-error",
+      facts({ phases: [row("architect", { success: false, stopReason: "error_aborted", error: "aborted" })] }),
+      "other",
+    ],
     ["a failure with no ledger evidence", facts({ error: "workflow failed" }), "other"],
     [
       "a failed architect phase",
@@ -830,5 +848,26 @@ describe("classify → escalate: a pi account error holds, it does not spend a r
     });
     expect(failure).toBe("provider-account");
     expect(resolveBuildEscalation({ failure, attempt: 1, usageAllows: true }, { maxAttempts: 2 }).decision).toBe("hold");
+  });
+});
+
+describe("classify → escalate: a dropped model stream retries once", () => {
+  const failure = classifyBuildFailure({
+    status: "failed",
+    error: "upstream stream interrupted before completion",
+    phases: [{ phase: "build:guardrails", success: false, stopReason: "error_agent", error: "upstream stream interrupted before completion" }],
+  });
+
+  it("the first attempt retries", () => {
+    expect(failure).toBe("provider-error");
+    expect(resolveBuildEscalation({ failure, attempt: 1, usageAllows: true }, { maxAttempts: 2 }).decision).toBe("retry");
+  });
+
+  it("the last attempt hands off", () => {
+    expect(resolveBuildEscalation({ failure, attempt: 2, usageAllows: true }, { maxAttempts: 2 }).decision).toBe("hand-off");
+  });
+
+  it("closed usage windows hold", () => {
+    expect(resolveBuildEscalation({ failure, attempt: 1, usageAllows: false }, { maxAttempts: 2 }).decision).toBe("hold");
   });
 });

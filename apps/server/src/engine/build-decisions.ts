@@ -482,6 +482,7 @@ export type FailureClass =
   | "gate-blocked-after-change"
   | "gate-blocked-before-change"
   | "provider-account"
+  | "provider-error"
   | "cancelled"
   | "other";
 
@@ -528,7 +529,8 @@ function phaseName(key: string): string {
  * Classify a failed build run. Pure. The order is the design: an account
  * failure outranks everything (no retry can help a dead key), then the
  * reviewer's rejection, then truncation, then the guardrails gate, then a
- * failed executor. Anything else is `other`, which hands off to a human.
+ * failed executor, then a failed model call in any other phase. Anything else
+ * is `other`, which hands off to a human.
  */
 export function classifyBuildFailure(facts: BuildFailureFacts): FailureClass {
   if (facts.status === "cancelled") return "cancelled";
@@ -572,6 +574,12 @@ export function classifyBuildFailure(facts: BuildFailureFacts): FailureClass {
     return executorRan ? "gate-blocked-after-change" : "gate-blocked-before-change";
   }
   if (failed.some((p) => phaseName(p.phase) === "executor")) return "executor-failed";
+  // A model call that failed outside the executor: a dropped stream, a 5xx,
+  // a 404 from the endpoint. `error_agent` is the harness's own stamp
+  // (`extractAgentError`), never agent prose. Nothing was built, and a second
+  // attempt usually gets through (2026-12-07: talaria#111's guardrails setup
+  // died on "upstream stream interrupted before completion").
+  if (failed.some((p) => p.stopReason === "error_agent")) return "provider-error";
   return "other";
 }
 
@@ -581,6 +589,7 @@ const RETRYABLE_FAILURES: ReadonlySet<FailureClass> = new Set([
   "truncated",
   "review-rejected",
   "gate-blocked-after-change",
+  "provider-error",
 ]);
 
 /**
